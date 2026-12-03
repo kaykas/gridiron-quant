@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fantasy-football-engine"
+version = "0.1.0"
+description = "Zero-dependency deterministic lineup optimization, factor-copula Monte Carlo simulation, and walk-forward projection calibration for fantasy football."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Fantasy Football Engine Contributors" }
+]
+keywords = [
+    "fantasy-football",
+    "monte-carlo",
+    "copula",
+    "dynamic-programming",
+    "calibration",
+    "probabilistic-forecasting",
+    "scoring-rules",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+dependencies = []
+
+[project.scripts]
+ff-engine = "ff_engine.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
