@@ -29,6 +29,10 @@ PYTHONPATH=src python3 -m ff_engine simulate --seed 42 --sims 5000 --live --comp
 # Expanding-window walk-forward calibration and late-game simulator benchmark
 PYTHONPATH=src python3 -m ff_engine backtest --weeks 10 --seed 42
 
+# Export team rank probabilities and weekly CRPS for plotting
+PYTHONPATH=src python3 -m ff_engine demo --seed 42 --export-csv ranks.csv
+PYTHONPATH=src python3 -m ff_engine backtest --seed 42 --export-csv crps.csv
+
 # Full unit test suite + public hygiene gate
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 python3 scripts/hygiene_check.py
