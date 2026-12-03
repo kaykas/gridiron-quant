@@ -34,10 +34,10 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 python3 scripts/hygiene_check.py
 ```
 
-Or install in editable mode to expose the `ff-engine` console script:
+Or install locally to expose the `ff-engine` console script:
 
 ```bash
-pip install --no-build-isolation -e .
+pip install .
 ff-engine demo --seed 42 --sims 5000
 ```
 
@@ -71,7 +71,7 @@ src/ff_engine/
 2. **Factor-Copula Mean-Preserving Monte Carlo (`monte_carlo.py`)**
    - Replaces zero-clamped independent Gaussians (`max(0.0, gauss(rem, std))`), which introduce +8% to +61% positive mean truncation bias late in games and ignore team/game covariance.
    - Uses a latent Gaussian factor model (game pace, own-team offense, opponent-team offense) mapped monotonically to exact-mean Shifted-Lognormal or Shifted-Gamma marginals with negative positional floors (`DEF -6.0`, `QB -2.0`, `RB/WR/TE -1.5`, `K -1.0`).
-   - Implied copula correlations capture same-team QB-WR stacks (~+0.33) and offense vs. opposing defense negative correlation (~-0.35 to -0.40), with a toggleable `correlated=False` independent baseline.
+   - Implied copula correlations capture same-team QB-WR stacks (~+0.33) and QB vs. opposing defense negative correlation (~-0.37; WR -0.28, TE -0.25, RB -0.17), with a toggleable `correlated=False` independent baseline.
    - Uses isolated `random.Random` streams seeded via `hashlib.sha256` and `statistics.NormalDist().inv_cdf()` (never mutates global `random.seed()`), dynamic field sizes (any `N >= 1`), exact fair tie-splitting across tied ranks, and explicit binomial Monte Carlo standard errors `sqrt(p*(1-p)/N)`.
 
 3. **Unified Declarative Calibration (`calibration.py`)**
@@ -93,12 +93,12 @@ The model design reflects an anonymized 11-week evaluation (Weeks 2 through 12, 
 | 50/50 multi-source blend | 5.821 | 8 / 8 |
 | Re-scored component feed (100%) | **5.714** | **8 / 8** (beats 50/50 in 7 / 8) |
 
-Additional empirical findings encoded into the defaults:
-- **Provider x ruleset bias dominates clever overlays:** Raw QB projections ran `-5.25` pts/week high in 11/11 weeks due to an omitted interception penalty; raw K projections ran `+1.81` pts/week low in 10/11 weeks due to an omitted distance bonus.
-- **Commercial projections already price in Vegas for offense:** Applying offensive Vegas game-script multipliers degraded MAE (`5.880 -> 5.933`, SE `0.031`). Default weight is `0.0`.
-- **Low-SNR positions need shrinkage:** Kicker raw projections correlated `+0.04` with realized points; a flat league mean beat raw projections (`4.66` vs `4.75` MAE).
-- **Defense opponent implied total showed signal:** Opponent implied team total correlated `-0.33` with realized DEF points (`n = 64`), improving leave-one-out DEF MAE from `5.32` to `4.71` when combined with team totals.
-- **Lineup variance optimization was within noise at small N:** Over 48 team-weeks, risk-seeking vs. risk-averse adjustments changed lineups in 15/48 cases and shifted average rank within sampling noise; max expected points remains the default objective.
+Additional empirical findings encoded into the defaults (11-week pooled bias plus an early 4-week Weeks 1-4 feature-screening study):
+- **Provider x ruleset bias dominates clever overlays (11-week pooled):** Raw QB projections ran `-5.25` pts/week high in 11/11 weeks due to an omitted interception penalty; raw K projections ran `+1.81` pts/week low in 10/11 weeks due to an omitted distance bonus.
+- **Commercial projections already price in Vegas for offense (early 4-week study):** Applying offensive Vegas game-script multipliers degraded MAE (`5.880 -> 5.933`, SE `0.031`). Default weight is `0.0`.
+- **Low-SNR positions need shrinkage (early 4-week study):** Kicker raw projections correlated `+0.04` with realized points; a flat league mean beat raw projections (`4.66` vs `4.75` MAE).
+- **Defense opponent implied total showed signal (early 4-week study):** Opponent implied team total correlated `-0.33` with realized DEF points (`n = 64`), improving leave-one-out DEF MAE from `5.32` to `4.71` when combined with team totals.
+- **Lineup variance optimization was within noise at small N (early 4-week study):** Over 48 team-weeks, risk-seeking vs. risk-averse adjustments changed lineups in 15/48 cases and shifted average rank within sampling noise; max expected points remains the default objective.
 
 ## Honest Limitations
 
