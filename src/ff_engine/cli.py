@@ -11,6 +11,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import random
@@ -276,6 +277,14 @@ def cmd_demo(args: argparse.Namespace) -> int:
             ],
         },
     }
+
+    if args.export_csv:
+        with args.export_csv.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("team_id", "rank", "probability"))
+            for team_id, team in sorted(sim_res.teams.items()):
+                for rank, probability in sorted(team.rank_probs.items()):
+                    writer.writerow((team_id, rank, probability))
 
     if args.format == "json":
         print(json.dumps(payload, indent=2))
@@ -575,6 +584,13 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         "calibration_walk_forward": cal_results,
         "probabilistic_simulators_late_game": mc_summary,
     }
+    if args.export_csv:
+        with args.export_csv.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output)
+            writer.writerow(("week", "model", "crps"))
+            for model, scores in mc_agg.items():
+                writer.writerows((week, model, score) for week, score in zip(eval_weeks, scores["crps"]))
+
     if args.format == "json":
         print(json.dumps(payload, indent=2))
         return 0
@@ -614,6 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--profile", default="sleeper_only", choices=["sleeper_only", "empirical_blend_75_25", "mfl_qb_shifted", "raw_mfl"])
     p_demo.add_argument("--distribution", default="shifted_lognormal", choices=["shifted_lognormal", "shifted_gamma"])
     p_demo.add_argument("--format", default="text", choices=["text", "json"])
+    p_demo.add_argument("--export-csv", type=Path, metavar="PATH", help="Write a CSV of team finish-rank probabilities.")
     p_demo.set_defaults(func=cmd_demo)
 
     p_solve = sub.add_parser("solve", help="Solve optimal lineup via exact slot-mask DP.")
@@ -641,6 +658,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--seed", type=int, default=42)
     p_bt.add_argument("--sims", type=int, default=1000)
     p_bt.add_argument("--format", default="text", choices=["text", "json"])
+    p_bt.add_argument("--export-csv", type=Path, metavar="PATH", help="Write a CSV of weekly CRPS by model.")
     p_bt.set_defaults(func=cmd_backtest)
 
     return ap
