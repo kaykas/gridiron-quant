@@ -1,11 +1,11 @@
 """Zero-dependency self-contained HTML league performance dashboard generator.
 
-Renders a single offline-openable HTML file interpreting a league's quantitative
-performance:
-  - League standings and Monte Carlo finish-rank distribution (10th-90th range
-    bars + correlated factor-copula vs. independent probability delta)
-  - Exact slot-mask DP optimal lineup vs. bench delta (with interactive team
-    selector across every franchise in the league)
+Renders a single offline-openable broadsheet ledger HTML file interpreting a
+league's quantitative performance:
+  - League finish probabilities and score dispersion intervals (inline SVG
+    range plot + Top-3 odds bar + correlated factor-copula vs. independent table)
+  - Exact slot-mask DP optimal lineup vs. bench breakdown with interactive
+    franchise switcher
   - Walk-forward calibration and proper scoring-rule scorecard (MAE, RMSE,
     mean truncation bias, CRPS, Top-3 Brier, RPS)
   - Optional Sleeper public league standings, all-play expected wins, and luck
@@ -20,7 +20,7 @@ import html
 import json
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .adapters.sleeper_live import SleeperLeagueAnalysis, SleeperTeamStanding
@@ -77,6 +77,7 @@ class DashboardTeamLineup:
     team_id: str
     team_name: str
     optimal_total: float
+    live_projected_total: float
     solve_ms: float
     starters: Tuple[DashboardLineupSlot, ...]
     bench: Tuple[DashboardLineupSlot, ...]
@@ -191,7 +192,7 @@ def build_demo_dashboard_data(
     dec_rosters = _calibrate_week_rosters(week_data, profile_name)
 
     sim_rosters: Dict[str, List[SimPlayer]] = {}
-    lineups: Dict[str, DashboardTeamLineup] = {}
+    pre_lineups: Dict[str, Tuple[Any, float, Tuple[DashboardLineupSlot, ...], Tuple[DashboardLineupSlot, ...], str]] = {}
 
     for fid, dec_players in sorted(dec_rosters.items()):
         t0 = time.perf_counter()
@@ -236,15 +237,7 @@ def build_demo_dashboard_data(
             if mnf_candidates
             else "Optimal lineup already locks highest-EV slots."
         )
-        lineups[fid] = DashboardTeamLineup(
-            team_id=fid,
-            team_name=f"Franchise {fid}",
-            optimal_total=round(float(opt.total), 2),
-            solve_ms=solve_ms,
-            starters=starters,
-            bench=bench,
-            monday_note=mnf_note,
-        )
+        pre_lineups[fid] = (opt, solve_ms, starters, bench, mnf_note)
 
         roster_sim: List[SimPlayer] = []
         for p in opt.slots.values():
@@ -280,10 +273,23 @@ def build_demo_dashboard_data(
         ),
     )
 
+    lineups: Dict[str, DashboardTeamLineup] = {}
+    for fid, (opt, solve_ms, starters, bench, mnf_note) in pre_lineups.items():
+        live_mu = sim_res.teams[fid].projected_mean if fid in sim_res.teams else float(opt.total)
+        lineups[fid] = DashboardTeamLineup(
+            team_id=fid,
+            team_name=f"Franchise {fid}",
+            optimal_total=round(float(opt.total), 2),
+            live_projected_total=round(float(live_mu), 2),
+            solve_ms=solve_ms,
+            starters=starters,
+            bench=bench,
+            monday_note=mnf_note,
+        )
+
     team_rows = _sim_result_to_team_rows(sim_res)
     focus_id = team_rows[0].team_id if team_rows else "F01"
 
-    # Walk-forward calibration scorecard across synthetic season
     season = generate_synthetic_season(
         n_weeks=max(4, backtest_weeks),
         season=2026,
@@ -319,7 +325,6 @@ def build_demo_dashboard_data(
             }
         )
 
-    # Proper scoring rules comparison on the active week
     actual_totals = {
         fid: round(
             math.fsum(week_data.actual_player_scores[p.player_id] for p in roster),
@@ -426,10 +431,12 @@ def build_sleeper_dashboard_data(
             if st is not None
             else ""
         )
+        tot = round(math.fsum(p.full_base_mean for p in sim_players), 2)
         lineups[fid] = DashboardTeamLineup(
             team_id=fid,
             team_name=analysis.team_labels.get(fid, fid),
-            optimal_total=round(math.fsum(p.full_base_mean for p in sim_players), 2),
+            optimal_total=tot,
+            live_projected_total=tot,
             solve_ms=0.0,
             starters=starters,
             bench=(),
@@ -456,67 +463,84 @@ def build_sleeper_dashboard_data(
 
 
 def _render_range_svg(teams: Sequence[DashboardTeamRow]) -> str:
-    """Render a crisp inline SVG showing P10-P90 simulated score ranges per team."""
+    """Render an editorial dot-and-band SVG comparing score intervals and Top-3 odds."""
     if not teams:
         return ""
-    lo = min(t.p10 for t in teams) - 8.0
-    hi = max(t.p90 for t in teams) + 8.0
+    lo = min(t.p10 for t in teams) - 6.0
+    hi = max(t.p90 for t in teams) + 6.0
     span = max(1.0, hi - lo)
     row_h = 34
-    pad_l = 165
-    pad_r = 70
-    pad_t = 28
-    pad_b = 26
-    w = 760
-    plot_w = w - pad_l - pad_r
+    pad_l = 128
+    plot_end = 520
+    bar_start = 548
+    bar_w = 104
+    w = 706
+    pad_t = 42
+    pad_b = 28
+    plot_w = plot_end - pad_l
     h = pad_t + pad_b + row_h * len(teams)
 
     def x_pos(val: float) -> float:
         return pad_l + ((val - lo) / span) * plot_w
 
     lines: List[str] = [
-        f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="Simulated 10th to 90th percentile score intervals by team" style="display:block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
+        f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="Simulated score distribution intervals and Top-3 finish probability by team" style="display:block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">'
     ]
-    # Vertical grid ticks
+    lines.append(f'<text x="{pad_l}" y="14" font-size="10" font-weight="700" fill="#4A525A">Simulated Score Range (P10 to P90)</text>')
+    lines.append(f'<text x="{bar_start}" y="14" font-size="10" font-weight="700" fill="#4A525A">Top-3 Odds</text>')
+
     step = 20
     first_tick = int(math.ceil(lo / step) * step)
     for tick in range(first_tick, int(hi) + 1, step):
         tx = x_pos(float(tick))
-        lines.append(f'<line x1="{tx:.1f}" y1="{pad_t - 6}" x2="{tx:.1f}" y2="{h - pad_b}" stroke="#E3DED4" stroke-width="1"/>')
-        lines.append(f'<text x="{tx:.1f}" y="{pad_t - 11}" text-anchor="middle" font-size="10" fill="#64707D">{tick}</text>')
+        lines.append(f'<line x1="{tx:.1f}" y1="{pad_t - 4}" x2="{tx:.1f}" y2="{h - pad_b}" stroke="#D6CFC0" stroke-width="1" stroke-dasharray="2,3"/>')
+        lines.append(f'<text x="{tx:.1f}" y="{pad_t - 9}" text-anchor="middle" font-size="9.5" fill="#636B73">{tick}</text>')
+
+    if len(teams) > 3:
+        cut_y = pad_t + 3 * row_h
+        lines.append(f'<line x1="0" y1="{cut_y:.1f}" x2="{w}" y2="{cut_y:.1f}" stroke="#135D3B" stroke-width="1" stroke-dasharray="4,3"/>')
 
     for idx, t in enumerate(teams):
-        cy = pad_t + idx * row_h + row_h / 2
+        ry = pad_t + idx * row_h
+        cy = ry + row_h / 2
         x10 = x_pos(t.p10)
         x50 = x_pos(t.p50)
         x90 = x_pos(t.p90)
         xmu = x_pos(t.simulated_mean)
-        bar_color = "#0D6E4F" if idx < 3 else "#3B5B78"
-        label = _esc(t.team_name[:20])
-        if idx % 2 == 1:
-            lines.append(f'<rect x="0" y="{pad_t + idx * row_h}" width="{w}" height="{row_h}" fill="#F5F2EB"/>')
-        lines.append(f'<text x="{pad_l - 12}" y="{cy + 4:.1f}" text-anchor="end" font-size="11.5" font-weight="600" fill="#17202A">{label}</text>')
-        lines.append(f'<line x1="{x10:.1f}" y1="{cy:.1f}" x2="{x90:.1f}" y2="{cy:.1f}" stroke="{bar_color}" stroke-width="4" stroke-linecap="round" opacity="0.32"/>')
-        lines.append(f'<circle cx="{x10:.1f}" cy="{cy:.1f}" r="3" fill="{bar_color}" opacity="0.65"/>')
-        lines.append(f'<circle cx="{x90:.1f}" cy="{cy:.1f}" r="3" fill="{bar_color}" opacity="0.65"/>')
-        lines.append(f'<circle cx="{xmu:.1f}" cy="{cy:.1f}" r="5.5" fill="{bar_color}"/>')
-        lines.append(f'<line x1="{x50:.1f}" y1="{cy - 6:.1f}" x2="{x50:.1f}" y2="{cy + 6:.1f}" stroke="#11161D" stroke-width="1.5"/>')
-        lines.append(f'<text x="{w - 8}" y="{cy + 4:.1f}" text-anchor="end" font-size="11" font-weight="700" fill="#17202A">{t.simulated_mean:.1f}</text>')
+        x25 = (x10 + x50) / 2.0
+        x75 = (x50 + x90) / 2.0
+        is_contender = idx < 3
+        ink = "#135D3B" if is_contender else "#2A3139"
+        band_fill = "#135D3B" if is_contender else "#5A646E"
+        label = _esc(t.team_name[:17])
 
-    lines.append(f'<text x="{pad_l}" y="{h - 6}" font-size="10" fill="#64707D">Dot = simulated mean | Vertical tick = median (P50) | Bar = P10 to P90 range</text>')
+        lines.append(f'<line x1="0" y1="{ry + row_h:.1f}" x2="{w}" y2="{ry + row_h:.1f}" stroke="#E3DDD0" stroke-width="1"/>')
+        lines.append(f'<text x="0" y="{cy + 4:.1f}" font-size="11.5" font-weight="{"700" if is_contender else "500"}" fill="#121518">{label}</text>')
+        lines.append(f'<line x1="{x10:.1f}" y1="{cy:.1f}" x2="{x90:.1f}" y2="{cy:.1f}" stroke="{ink}" stroke-width="1.5" opacity="0.55"/>')
+        lines.append(f'<line x1="{x10:.1f}" y1="{cy - 3.5:.1f}" x2="{x10:.1f}" y2="{cy + 3.5:.1f}" stroke="{ink}" stroke-width="1.2" opacity="0.6"/>')
+        lines.append(f'<line x1="{x90:.1f}" y1="{cy - 3.5:.1f}" x2="{x90:.1f}" y2="{cy + 3.5:.1f}" stroke="{ink}" stroke-width="1.2" opacity="0.6"/>')
+        lines.append(f'<rect x="{x25:.1f}" y="{cy - 4:.1f}" width="{max(2.0, x75 - x25):.1f}" height="8" fill="{band_fill}" opacity="0.22"/>')
+        lines.append(f'<line x1="{x50:.1f}" y1="{cy - 6:.1f}" x2="{x50:.1f}" y2="{cy + 6:.1f}" stroke="#121518" stroke-width="1.5"/>')
+        lines.append(f'<polygon points="{xmu:.1f},{cy - 5:.1f} {xmu + 5:.1f},{cy:.1f} {xmu:.1f},{cy + 5:.1f} {xmu - 5:.1f},{cy:.1f}" fill="{ink}"/>')
+
+        fill_w = max(1.0, min(1.0, t.top3_prob) * bar_w)
+        lines.append(f'<rect x="{bar_start}" y="{cy - 5:.1f}" width="{bar_w}" height="10" fill="#E7E1D4"/>')
+        lines.append(f'<rect x="{bar_start}" y="{cy - 5:.1f}" width="{fill_w:.1f}" height="10" fill="{ink}" opacity="{"0.88" if is_contender else "0.52"}"/>')
+        lines.append(f'<text x="{w}" y="{cy + 4:.1f}" text-anchor="end" font-size="10.5" font-weight="700" fill="#121518">{t.top3_prob * 100:.1f}%</text>')
+
+    lines.append(f'<text x="{pad_l}" y="{h - 6}" font-size="9.5" fill="#5D656D">Diamond = mean | Vertical tick = median | Shaded band = core spread | Dashed line = Top-3 cutoff</text>')
     lines.append("</svg>")
     return "\n".join(lines)
 
 
 def render_dashboard_html(data: DashboardData) -> str:
-    """Render a standalone, zero-dependency HTML league dashboard."""
+    """Render a standalone, zero-dependency broadsheet HTML league dashboard."""
     has_records = any(t.record is not None for t in data.teams)
     leader = data.teams[0] if data.teams else None
     focus_lineup = data.lineups.get(data.focus_team_id) or (
         next(iter(data.lineups.values())) if data.lineups else None
     )
 
-    # KPI values
     kpi_leader_name = leader.team_name if leader else "N/A"
     kpi_leader_pts = f"{leader.simulated_mean:.1f}" if leader else "0.0"
     kpi_top1 = f"{leader.first_place_prob * 100:.1f}%" if leader else "0.0%"
@@ -528,20 +552,19 @@ def render_dashboard_html(data: DashboardData) -> str:
         raw_mae = data.calibration_rows[0]["mae"]
         best_mae = min(r["mae"] for r in data.calibration_rows)
         mae_gain = raw_mae - best_mae
-        kpi4_label = "Calibration MAE Gain"
+        kpi4_label = "Calibration MAE reduction"
         kpi4_val = f"-{mae_gain:.3f} pts"
-        kpi4_sub = f"Raw {raw_mae:.3f} to rescored {best_mae:.3f}"
+        kpi4_sub = f"Raw {raw_mae:.3f} to {best_mae:.3f}"
     elif has_records:
         unluckiest = min(data.teams, key=lambda t: t.luck_delta if t.luck_delta is not None else 0.0)
-        kpi4_label = "Toughest Schedule Luck"
+        kpi4_label = "Toughest schedule luck"
         kpi4_val = f"{(unluckiest.luck_delta or 0.0):+.2f} W"
         kpi4_sub = f"{unluckiest.team_name[:22]} ({unluckiest.record})"
     else:
-        kpi4_label = "Simulation Worlds"
+        kpi4_label = "Simulation worlds"
         kpi4_val = f"{data.n_sims:,}"
         kpi4_sub = f"{data.distribution.replace('_', ' ')} copula"
 
-    # Build standings table rows
     team_rows_html: List[str] = []
     for rank_idx, t in enumerate(data.teams, 1):
         delta_pct = t.copula_top3_delta * 100.0
@@ -555,26 +578,26 @@ def render_dashboard_html(data: DashboardData) -> str:
                 f'<td class="num">{t.expected_wins:.2f}</td>'
                 f'<td class="num {luck_cls}">{ld:+.2f}</td>'
             )
+        row_cls = ' class="cutoff-row"' if rank_idx == 3 and len(data.teams) > 3 else ""
         team_rows_html.append(
-            f"""<tr data-team-id="{_esc(t.team_id)}">
+            f"""<tr data-team-id="{_esc(t.team_id)}"{row_cls}>
               <td class="rank">{rank_idx}</td>
               <td class="team-cell"><strong>{_esc(t.team_name)}</strong></td>
               {rec_cells}
               <td class="num">{t.projected_mean:.1f}</td>
               <td class="num">{t.p10:.1f}-{t.p90:.1f}</td>
               <td class="num"><strong>{t.first_place_prob * 100:.1f}%</strong></td>
-              <td class="num"><strong>{t.top3_prob * 100:.1f}%</strong></td>
               <td class="num {delta_cls}">{delta_pct:+.1f}%</td>
               <td class="num">{t.expected_rank:.2f}</td>
             </tr>"""
         )
 
-    # Serialize lineups for interactive focus-team dropdown in browser
     lineups_json = json.dumps(
         {
             tid: {
                 "team_name": lu.team_name,
                 "optimal_total": lu.optimal_total,
+                "live_projected_total": lu.live_projected_total,
                 "solve_ms": lu.solve_ms,
                 "monday_note": lu.monday_note,
                 "starters": [
@@ -606,7 +629,7 @@ def render_dashboard_html(data: DashboardData) -> str:
     ).replace("</", "<\\/")
 
     team_options = "\n".join(
-        f'<option value="{_esc(t.team_id)}"{" selected" if t.team_id == (focus_lineup.team_id if focus_lineup else "") else ""}>{_esc(t.team_name)} ({t.simulated_mean:.1f} proj)</option>'
+        f'<option value="{_esc(t.team_id)}"{" selected" if t.team_id == (focus_lineup.team_id if focus_lineup else "") else ""}>{_esc(t.team_name)} ({t.simulated_mean:.1f} live proj)</option>'
         for t in data.teams
         if t.team_id in data.lineups
     )
@@ -616,20 +639,20 @@ def render_dashboard_html(data: DashboardData) -> str:
     if focus_lineup:
         starter_rows_html = "\n".join(
             f"""<tr>
-              <td><span class="slot-tag">{_esc(s.slot)}</span></td>
-              <td><strong>{_esc(s.player_name)}</strong>{' <span class="mnf-tag">MNF</span>' if s.monday_eligible else ''}</td>
-              <td>{_esc(s.position)}</td>
-              <td>{_esc(s.team)}</td>
+              <td class="slot-col">{_esc(s.slot)}</td>
+              <td><strong>{_esc(s.player_name)}</strong>{' <span class="mnf-mark">[MNF]</span>' if s.monday_eligible else ''}</td>
+              <td class="muted">{_esc(s.position)}</td>
+              <td class="muted">{_esc(s.team)}</td>
               <td class="num"><strong>{s.projected_points:.2f}</strong></td>
             </tr>"""
             for s in focus_lineup.starters
         )
         bench_rows_html = "\n".join(
             f"""<tr>
-              <td><span class="slot-tag bench">BN</span></td>
+              <td class="slot-col muted">BN</td>
               <td>{_esc(s.player_name)}</td>
-              <td>{_esc(s.position)}</td>
-              <td>{_esc(s.team)}</td>
+              <td class="muted">{_esc(s.position)}</td>
+              <td class="muted">{_esc(s.team)}</td>
               <td class="num">{s.projected_points:.2f}</td>
             </tr>"""
             for s in focus_lineup.bench
@@ -637,8 +660,9 @@ def render_dashboard_html(data: DashboardData) -> str:
 
     calibration_section = ""
     if data.calibration_rows:
+        best_mae_val = min(r["mae"] for r in data.calibration_rows)
         cal_tr = "\n".join(
-            f"""<tr>
+            f"""<tr{' class="best-row"' if r['mae'] == best_mae_val else ''}>
               <td><strong>{_esc(r['model'])}</strong></td>
               <td class="num">{r['n_scored']:,}</td>
               <td class="num"><strong>{r['mae']:.3f}</strong></td>
@@ -650,8 +674,9 @@ def render_dashboard_html(data: DashboardData) -> str:
             </tr>"""
             for r in data.calibration_rows
         )
+        best_crps = min(r["crps"] for r in data.simulator_rows) if data.simulator_rows else 0.0
         sim_tr = "\n".join(
-            f"""<tr>
+            f"""<tr{' class="best-row"' if r['crps'] == best_crps else ''}>
               <td><strong>{_esc(r['simulator'])}</strong></td>
               <td class="num">{r['mean_bias']:+.3f}</td>
               <td class="num"><strong>{r['crps']:.4f}</strong></td>
@@ -661,8 +686,8 @@ def render_dashboard_html(data: DashboardData) -> str:
             for r in data.simulator_rows
         )
         calibration_section = f"""
-        <section class="panel">
-          <div class="panel-head">
+        <section class="sheet-section">
+          <div class="section-head">
             <h2>Walk-Forward Calibration &amp; Proper Scoring Rules</h2>
             <span class="meta-note">Expanding-window fit on weeks &lt; t (zero look-ahead leakage)</span>
           </div>
@@ -708,125 +733,153 @@ def render_dashboard_html(data: DashboardData) -> str:
     )
     svg_chart = _render_range_svg(data.teams)
 
+    lineup_summary_text = ""
+    if focus_lineup:
+        ms_txt = f" | DP solve {focus_lineup.solve_ms:.2f} ms" if focus_lineup.solve_ms > 0 else ""
+        live_txt = (
+            f" | Live score + remaining projection: {focus_lineup.live_projected_total:.1f} pts"
+            if abs(focus_lineup.live_projected_total - focus_lineup.optimal_total) > 0.05
+            else ""
+        )
+        mnf_txt = f" | {_esc(focus_lineup.monday_note)}" if focus_lineup.monday_note else ""
+        lineup_summary_text = (
+            f"Pre-game calibrated DP optimal: <strong>{focus_lineup.optimal_total:.2f} pts</strong>"
+            f"{live_txt}{ms_txt}{mnf_txt}"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>{_esc(data.league_name)} | Gridiron Quant League Dashboard</title>
+<title>{_esc(data.league_name)} | Gridiron Quant Broadsheet</title>
 <style>
   :root {{
-    --paper: #FAF8F4;
-    --surface: #FFFFFF;
-    --surface-alt: #F4F1EA;
-    --ink: #141A21;
-    --muted: #5A6572;
-    --rule: #E2DDD3;
-    --accent: #0D6E4F;
-    --accent-soft: #E6F3EE;
-    --slate: #2D4E6E;
-    --crimson: #B4382A;
+    --paper: #F5F1E8;
+    --paper-tint: #ECE6D9;
+    --ink: #121518;
+    --muted: #525B63;
+    --rule: #CFC8B8;
+    --rule-strong: #121518;
+    --turf: #135D3B;
+    --turf-tint: #E5EFE9;
+    --vermilion: #B83A2D;
   }}
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0;
     background: var(--paper);
     color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    line-height: 1.48;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }}
-  .wrap {{
-    max-width: 1220px;
+  .sheet {{
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 28px 24px 48px;
+    padding: 26px 32px 44px;
   }}
-  header {{
-    border-bottom: 2px solid var(--ink);
-    padding-bottom: 18px;
-    margin-bottom: 22px;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 16px;
+  .masthead {{
+    border-top: 4px solid var(--rule-strong);
+    border-bottom: 1px solid var(--rule-strong);
+    padding: 16px 0 14px;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 20px;
+    align-items: end;
   }}
-  .brand {{
+  .pub-line {{
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 700;
-    color: var(--accent);
-    margin-bottom: 6px;
+    color: var(--turf);
+    margin-bottom: 4px;
   }}
   h1 {{
     margin: 0;
-    font-size: 28px;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
+    font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    font-size: 34px;
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.015em;
   }}
   .subtitle {{
     margin: 6px 0 0;
-    font-size: 14px;
+    font-size: 13.5px;
     color: var(--muted);
   }}
-  .meta-bar {{
+  .edition-meta {{
     display: flex;
     flex-wrap: wrap;
-    gap: 16px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    color: var(--muted);
-  }}
-  .meta-bar strong {{ color: var(--ink); }}
-  .kpi-grid {{
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 14px;
-    margin-bottom: 22px;
-  }}
-  .kpi {{
-    background: var(--surface);
-    border: 1px solid var(--rule);
-    border-radius: 6px;
-    padding: 16px 18px;
-  }}
-  .kpi-label {{
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--muted);
-    margin-bottom: 6px;
-  }}
-  .kpi-value {{
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 26px;
-    font-weight: 700;
-    color: var(--ink);
-    line-height: 1.1;
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-bottom: 2px;
   }}
-  .kpi-sub {{
-    margin-top: 6px;
-    font-size: 12px;
+  .edition-meta strong {{
+    color: var(--ink);
+  }}
+  .ledger-strip {{
+    display: grid;
+    grid-template-columns: 1.45fr 1fr 1fr 1.15fr;
+    border-bottom: 2px solid var(--rule-strong);
+    margin-bottom: 26px;
+  }}
+  .ledger-cell {{
+    padding: 14px 18px 14px 0;
+    border-right: 1px solid var(--rule);
+  }}
+  .ledger-cell + .ledger-cell {{
+    padding-left: 18px;
+  }}
+  .ledger-cell:last-child {{
+    border-right: none;
+    padding-right: 0;
+  }}
+  .ledger-label {{
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }}
+  .ledger-num {{
+    font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    font-variant-numeric: lining-nums tabular-nums;
+    font-size: 32px;
+    font-weight: 700;
+    line-height: 1.05;
+    color: var(--ink);
+  }}
+  .ledger-cell.lead .ledger-num {{
+    color: var(--turf);
+  }}
+  .ledger-note {{
+    margin-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
     color: var(--muted);
   }}
-  .panel {{
-    background: var(--surface);
-    border: 1px solid var(--rule);
-    border-radius: 6px;
-    padding: 20px 22px;
-    margin-bottom: 20px;
+  .sheet-section {{
+    margin-bottom: 28px;
+    padding-top: 14px;
+    border-top: 2px solid var(--rule-strong);
   }}
-  .panel-head {{
+  .sheet-section.primary {{
+    border-top: none;
+    padding-top: 0;
+  }}
+  .section-head {{
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: baseline;
     gap: 12px;
     margin-bottom: 14px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--rule);
   }}
   h2 {{
     margin: 0;
-    font-size: 17px;
+    font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: -0.01em;
   }}
@@ -836,14 +889,14 @@ def render_dashboard_html(data: DashboardData) -> str:
   }}
   .two-col {{
     display: grid;
-    grid-template-columns: 0.94fr 1.06fr;
-    gap: 18px;
+    grid-template-columns: 1.18fr 0.82fr;
+    gap: 28px;
     align-items: start;
   }}
   .split-grid {{
     display: grid;
-    grid-template-columns: 1.05fr 0.95fr;
-    gap: 18px;
+    grid-template-columns: 1.06fr 0.94fr;
+    gap: 28px;
     align-items: start;
   }}
   .table-wrap {{
@@ -853,18 +906,26 @@ def render_dashboard_html(data: DashboardData) -> str:
     width: 100%;
     border-collapse: collapse;
     font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
   }}
   th, td {{
-    padding: 7px 7px;
+    padding: 6.5px 6px;
     border-bottom: 1px solid var(--rule);
     text-align: left;
     white-space: nowrap;
   }}
   th {{
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
     color: var(--muted);
-    background: var(--surface-alt);
+    border-bottom: 1.5px solid var(--rule-strong);
+    padding-top: 2px;
+  }}
+  tr.cutoff-row td {{
+    border-bottom: 1.5px dashed var(--turf);
+  }}
+  tr.best-row td {{
+    background: var(--turf-tint);
   }}
   td.num, th.num {{
     text-align: right;
@@ -873,86 +934,87 @@ def render_dashboard_html(data: DashboardData) -> str:
   td.rank {{
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     color: var(--muted);
-    width: 28px;
+    width: 24px;
+    padding-left: 0;
   }}
-  .pos {{ color: var(--accent); font-weight: 600; }}
-  .neg {{ color: var(--crimson); font-weight: 600; }}
+  th:first-child, td:first-child {{
+    padding-left: 0;
+  }}
+  th:last-child, td:last-child {{
+    padding-right: 0;
+  }}
+  .slot-col {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--turf);
+    width: 72px;
+  }}
+  .muted {{ color: var(--muted); }}
+  .mnf-mark {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--turf);
+    margin-left: 4px;
+  }}
+  .pos {{ color: var(--turf); font-weight: 700; }}
+  .neg {{ color: var(--vermilion); font-weight: 700; }}
   .flat {{ color: var(--muted); }}
-  .slot-tag {{
-    display: inline-block;
-    min-width: 44px;
-    text-align: center;
-    padding: 2px 6px;
-    border-radius: 4px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    font-weight: 700;
-    background: var(--accent-soft);
-    color: var(--accent);
-  }}
-  .slot-tag.bench {{
-    background: var(--surface-alt);
-    color: var(--muted);
-  }}
-  .mnf-tag {{
-    display: inline-block;
-    margin-left: 6px;
-    padding: 1px 5px;
-    border-radius: 3px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px;
-    font-weight: 700;
-    background: #E8EFF6;
-    color: var(--slate);
-  }}
   .controls {{
     display: flex;
     align-items: center;
     gap: 10px;
   }}
   select {{
-    font-family: inherit;
-    font-size: 13px;
-    padding: 5px 10px;
-    border-radius: 5px;
-    border: 1px solid #C9C3B8;
-    background: var(--surface);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    padding: 4px 8px;
+    border: 1px solid var(--rule-strong);
+    background: var(--paper);
     color: var(--ink);
   }}
-  .lineup-note {{
+  .lineup-footnote {{
     margin-top: 12px;
-    padding: 10px 12px;
-    background: var(--surface-alt);
-    border-radius: 5px;
-    font-size: 12.5px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rule);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
     color: var(--muted);
   }}
+  .lineup-footnote strong {{
+    color: var(--ink);
+  }}
   footer {{
-    margin-top: 24px;
-    padding-top: 14px;
-    border-top: 1px solid var(--rule);
+    margin-top: 18px;
+    padding-top: 10px;
+    border-top: 1px solid var(--rule-strong);
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 10px;
-    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
     color: var(--muted);
   }}
   @media (max-width: 960px) {{
-    .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .masthead {{ grid-template-columns: 1fr; }}
+    .ledger-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .ledger-cell {{ border-right: none; border-bottom: 1px solid var(--rule); padding: 12px 0; }}
+    .ledger-cell + .ledger-cell {{ padding-left: 0; }}
     .two-col, .split-grid {{ grid-template-columns: 1fr; }}
   }}
 </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
+  <div class="sheet">
+    <header class="masthead">
       <div>
-        <div class="brand">Gridiron Quant | League Analytics Report</div>
+        <div class="pub-line">Gridiron Quant | Quantitative League Broadsheet</div>
         <h1>{_esc(data.league_name)}</h1>
         <p class="subtitle">{_esc(data.subtitle)}</p>
       </div>
-      <div class="meta-bar">
+      <div class="edition-meta">
         <span>Season <strong>{_esc(data.season)}</strong></span>
         <span>Week <strong>{data.week}</strong></span>
         <span>Teams <strong>{data.n_teams}</strong></span>
@@ -961,31 +1023,31 @@ def render_dashboard_html(data: DashboardData) -> str:
       </div>
     </header>
 
-    <section class="kpi-grid" aria-label="League Headline Metrics">
-      <div class="kpi">
-        <div class="kpi-label">Projected Weekly Leader</div>
-        <div class="kpi-value">{kpi_leader_pts} pts</div>
-        <div class="kpi-sub">{_esc(kpi_leader_name)}</div>
+    <section class="ledger-strip" aria-label="League Headline Metrics">
+      <div class="ledger-cell lead">
+        <div class="ledger-label">Projected weekly leader</div>
+        <div class="ledger-num">{kpi_leader_pts} pts</div>
+        <div class="ledger-note">{_esc(kpi_leader_name)} (live banked + remaining)</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">#1 Finish Probability</div>
-        <div class="kpi-value">{kpi_top1}</div>
-        <div class="kpi-sub">Monte Carlo SE {kpi_top1_se}</div>
+      <div class="ledger-cell">
+        <div class="ledger-label">#1 finish probability</div>
+        <div class="ledger-num">{kpi_top1}</div>
+        <div class="ledger-note">Monte Carlo SE {kpi_top1_se}</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">Top-3 Finish Odds</div>
-        <div class="kpi-value">{kpi_top3}</div>
-        <div class="kpi-sub">{_esc(kpi_copula_shift)}</div>
+      <div class="ledger-cell">
+        <div class="ledger-label">Top-3 finish odds</div>
+        <div class="ledger-num">{kpi_top3}</div>
+        <div class="ledger-note">{_esc(kpi_copula_shift)}</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">{_esc(kpi4_label)}</div>
-        <div class="kpi-value">{_esc(kpi4_val)}</div>
-        <div class="kpi-sub">{_esc(kpi4_sub)}</div>
+      <div class="ledger-cell">
+        <div class="ledger-label">{_esc(kpi4_label)}</div>
+        <div class="ledger-num">{_esc(kpi4_val)}</div>
+        <div class="ledger-note">{_esc(kpi4_sub)}</div>
       </div>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
+    <section class="sheet-section primary">
+      <div class="section-head">
         <h2>League Finish Probabilities &amp; Score Intervals</h2>
         <span class="meta-note">Correlated factor-copula ({_esc(data.distribution)}) vs. independent baseline</span>
       </div>
@@ -1003,7 +1065,6 @@ def render_dashboard_html(data: DashboardData) -> str:
                 <th class="num">Proj</th>
                 <th class="num">P10-P90</th>
                 <th class="num">#1</th>
-                <th class="num">Top-3</th>
                 <th class="num">Copula</th>
                 <th class="num">E[Rank]</th>
               </tr>
@@ -1016,8 +1077,8 @@ def render_dashboard_html(data: DashboardData) -> str:
       </div>
     </section>
 
-    <section class="panel">
-      <div class="panel-head">
+    <section class="sheet-section">
+      <div class="section-head">
         <h2>Exact Slot-Mask DP Optimal Lineup</h2>
         <div class="controls">
           <label for="team-select" class="meta-note">Focus team:</label>
@@ -1033,7 +1094,7 @@ def render_dashboard_html(data: DashboardData) -> str:
                 <th>Starter</th>
                 <th>Pos</th>
                 <th>Team</th>
-                <th class="num">Proj Pts</th>
+                <th class="num">Pre-Game Proj</th>
               </tr>
             </thead>
             <tbody id="starters-body">
@@ -1049,17 +1110,15 @@ def render_dashboard_html(data: DashboardData) -> str:
                 <th>Bench Player</th>
                 <th>Pos</th>
                 <th>Team</th>
-                <th class="num">Proj Pts</th>
+                <th class="num">Pre-Game Proj</th>
               </tr>
             </thead>
             <tbody id="bench-body">
               {bench_rows_html}
             </tbody>
           </table>
-          <div id="lineup-note" class="lineup-note">
-            Optimal Total: <strong>{focus_lineup.optimal_total if focus_lineup else 0.0:.2f} pts</strong>
-            {' | DP solve: ' + f'{focus_lineup.solve_ms:.2f} ms' if focus_lineup and focus_lineup.solve_ms > 0 else ''}
-            {' | ' + _esc(focus_lineup.monday_note) if focus_lineup and focus_lineup.monday_note else ''}
+          <div id="lineup-note" class="lineup-footnote">
+            {lineup_summary_text}
           </div>
         </div>
       </div>
@@ -1090,18 +1149,21 @@ def render_dashboard_html(data: DashboardData) -> str:
     var lu = LINEUPS[sel.value];
     if (!lu) return;
     startersBody.innerHTML = lu.starters.map(function(s) {{
-      var mnf = s.monday_eligible ? ' <span class="mnf-tag">MNF</span>' : '';
-      return '<tr><td><span class="slot-tag">' + esc(s.slot) + '</span></td><td><strong>' + esc(s.player_name) + '</strong>' + mnf + '</td><td>' + esc(s.position) + '</td><td>' + esc(s.team) + '</td><td class="num"><strong>' + Number(s.projected_points).toFixed(2) + '</strong></td></tr>';
+      var mnf = s.monday_eligible ? ' <span class="mnf-mark">[MNF]</span>' : '';
+      return '<tr><td class="slot-col">' + esc(s.slot) + '</td><td><strong>' + esc(s.player_name) + '</strong>' + mnf + '</td><td class="muted">' + esc(s.position) + '</td><td class="muted">' + esc(s.team) + '</td><td class="num"><strong>' + Number(s.projected_points).toFixed(2) + '</strong></td></tr>';
     }}).join("");
     benchBody.innerHTML = lu.bench.length
       ? lu.bench.map(function(s) {{
-          return '<tr><td><span class="slot-tag bench">BN</span></td><td>' + esc(s.player_name) + '</td><td>' + esc(s.position) + '</td><td>' + esc(s.team) + '</td><td class="num">' + Number(s.projected_points).toFixed(2) + '</td></tr>';
+          return '<tr><td class="slot-col muted">BN</td><td>' + esc(s.player_name) + '</td><td class="muted">' + esc(s.position) + '</td><td class="muted">' + esc(s.team) + '</td><td class="num">' + Number(s.projected_points).toFixed(2) + '</td></tr>';
         }}).join("")
       : '<tr><td colspan="5" class="flat">Bench breakdown available in full roster solve mode.</td></tr>';
     if (noteEl) {{
-      var msPart = lu.solve_ms > 0 ? ' | DP solve: ' + Number(lu.solve_ms).toFixed(2) + ' ms' : '';
+      var livePart = Math.abs(lu.live_projected_total - lu.optimal_total) > 0.05
+        ? ' | Live score + remaining projection: ' + Number(lu.live_projected_total).toFixed(1) + ' pts'
+        : '';
+      var msPart = lu.solve_ms > 0 ? ' | DP solve ' + Number(lu.solve_ms).toFixed(2) + ' ms' : '';
       var extra = lu.monday_note ? ' | ' + esc(lu.monday_note) : '';
-      noteEl.innerHTML = 'Optimal Total: <strong>' + Number(lu.optimal_total).toFixed(2) + ' pts</strong>' + msPart + extra;
+      noteEl.innerHTML = 'Pre-game calibrated DP optimal: <strong>' + Number(lu.optimal_total).toFixed(2) + ' pts</strong>' + livePart + msPart + extra;
     }}
   }});
 }})();
