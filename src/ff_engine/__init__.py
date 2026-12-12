@@ -54,6 +54,12 @@ from .scoring_rules import (
     pit_value,
     ranked_probability_score,
 )
+from .dashboard import (
+    DashboardData,
+    build_demo_dashboard_data,
+    build_sleeper_dashboard_data,
+    render_dashboard_html,
+)
 from .vegas_adapter import VegasGameLine, VegasOddsAdapter, normalize_team_code
 from .waiver_contingency import LeagueWaiverRules, build_waiver_contingency_chain
 
@@ -64,6 +70,7 @@ __all__ = [
     "CalibrationOutput",
     "CalibrationPipeline",
     "CalibrationProfile",
+    "DashboardData",
     "DEFAULT_SLOT_RULES",
     "DecisionPlayer",
     "FACTOR_LOADINGS",
@@ -82,6 +89,8 @@ __all__ = [
     "VegasOddsAdapter",
     "binary_log_loss",
     "brier_score",
+    "build_demo_dashboard_data",
+    "build_sleeper_dashboard_data",
     "build_waiver_contingency_chain",
     "crps_from_samples",
     "enumerate_legal_assignments",
@@ -94,6 +103,7 @@ __all__ = [
     "normalize_team_code",
     "pit_value",
     "ranked_probability_score",
+    "render_dashboard_html",
     "simulate_league_week",
     "solve",
     "solve_fast",

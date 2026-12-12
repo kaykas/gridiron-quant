@@ -20,7 +20,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .adapters.sleeper_live import fetch_sleeper_league
 from .adapters.synthetic import generate_synthetic_season, generate_synthetic_week
+from .dashboard import (
+    build_demo_dashboard_data,
+    build_sleeper_dashboard_data,
+    render_dashboard_html,
+)
 from .calibration import (
     PRESET_EMPIRICAL_BLEND_75_25,
     PRESET_MFL_QB_SHIFTED,
@@ -617,6 +623,58 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    """Generate a self-contained HTML league performance dashboard."""
+    t0 = time.perf_counter()
+    if args.sleeper_league:
+        analysis = fetch_sleeper_league(
+            args.sleeper_league,
+            week=args.week,
+            timeout_s=args.timeout,
+        )
+        data = build_sleeper_dashboard_data(
+            analysis,
+            seed=args.seed,
+            sims=args.sims,
+            distribution=args.distribution,
+        )
+    else:
+        data = build_demo_dashboard_data(
+            seed=args.seed,
+            sims=args.sims,
+            profile_name=args.profile,
+            distribution=args.distribution,
+            backtest_weeks=args.weeks,
+        )
+
+    html_doc = render_dashboard_html(data)
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html_doc, encoding="utf-8")
+    elapsed = time.perf_counter() - t0
+
+    payload = {
+        "command": "dashboard",
+        "source_mode": data.source_mode,
+        "league_name": data.league_name,
+        "season": data.season,
+        "week": data.week,
+        "n_teams": data.n_teams,
+        "n_sims": data.n_sims,
+        "output_path": str(out_path),
+        "bytes": len(html_doc.encode("utf-8")),
+        "elapsed_s": round(elapsed, 3),
+    }
+    if args.format == "json":
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"Generated Gridiron Quant HTML dashboard: {out_path} "
+            f"({data.league_name}, {data.n_teams} teams, {data.n_sims:,} sims, {elapsed:.2f}s)"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="ff-engine",
@@ -660,6 +718,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--format", default="text", choices=["text", "json"])
     p_bt.add_argument("--export-csv", type=Path, metavar="PATH", help="Write a CSV of weekly CRPS by model.")
     p_bt.set_defaults(func=cmd_backtest)
+
+    p_dash = sub.add_parser(
+        "dashboard",
+        help="Generate a self-contained offline HTML league performance dashboard.",
+    )
+    p_dash.add_argument("--out", default="gridiron-dashboard.html", help="Output HTML file path.")
+    p_dash.add_argument("--sleeper-league", default=None, help="Optional public Sleeper league ID (no API key needed).")
+    p_dash.add_argument("--week", type=int, default=None, help="Optional NFL week override for Sleeper leagues.")
+    p_dash.add_argument("--weeks", type=int, default=8, help="Synthetic season weeks for offline demo calibration.")
+    p_dash.add_argument("--seed", type=int, default=42)
+    p_dash.add_argument("--sims", type=int, default=5000)
+    p_dash.add_argument("--profile", default="sleeper_only", choices=["sleeper_only", "empirical_blend_75_25", "mfl_qb_shifted", "raw_mfl"])
+    p_dash.add_argument("--distribution", default="shifted_lognormal", choices=["shifted_lognormal", "shifted_gamma"])
+    p_dash.add_argument("--timeout", type=int, default=20, help="HTTP timeout seconds when fetching Sleeper.")
+    p_dash.add_argument("--format", default="text", choices=["text", "json"])
+    p_dash.set_defaults(func=cmd_dashboard)
 
     return ap
 

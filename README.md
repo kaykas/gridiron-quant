@@ -8,18 +8,33 @@ Fantasy football is a clean laboratory for decision-making under uncertainty:
 
 The entire core library runs on Python 3.10+ standard library only (zero `numpy`, zero `scipy`, zero API keys required).
 
+![Gridiron Quant HTML League Dashboard](docs/dashboard-preview.png)
+
 ## 30-Second Offline Quickstart
 
 Clone and run completely offline without installing dependencies or configuring credentials:
 
 ```bash
-git clone <repo-url> && cd fantasy-football-engine
-PYTHONPATH=src python3 -m ff_engine demo --seed 42 --sims 5000
+git clone <repo-url> && cd gridiron-quant
+PYTHONPATH=src python3 -m ff_engine dashboard --seed 42 --sims 5000 --out report.html
+```
+
+Open `report.html` in any browser to inspect correlated vs. independent win probabilities, 10th-90th percentile score intervals, the exact slot-mask DP optimal lineup for every franchise, and the walk-forward calibration scorecard.
+
+### Run on Your Real Public Sleeper League (Zero API Key)
+
+Point the dashboard directly at any public Sleeper league ID to compute live factor-copula finish probabilities, all-play expected wins, and schedule luck deltas:
+
+```bash
+PYTHONPATH=src python3 -m ff_engine dashboard --sleeper-league <YOUR_SLEEPER_LEAGUE_ID> --out my-league.html
 ```
 
 Run the remaining CLI commands offline:
 
 ```bash
+# Full offline terminal demonstration
+PYTHONPATH=src python3 -m ff_engine demo --seed 42 --sims 5000
+
 # Exact slot-mask dynamic programming lineup solve
 PYTHONPATH=src python3 -m ff_engine solve --seed 42
 
@@ -58,12 +73,14 @@ src/ff_engine/
   monte_carlo.py        # Factor-copula mean-preserving Shifted-Lognormal / Shifted-Gamma simulator
   scoring_rules.py      # Exact O(M log M) CRPS, Brier, binary log-loss, RPS, PIT, coverage
   waiver_contingency.py # Multi-tier conditional waiver priority chain builder
+  dashboard.py          # Zero-dependency self-contained HTML league performance dashboard
   adapters/
     synthetic.py        # Seeded offline 12-team league and multi-week season generator
+    sleeper_live.py     # Keyless public Sleeper league standings & matchup importer (stdlib only)
     mfl_stub.py         # Read-only MFL ProjectionProvider contract stub
     espn_stub.py        # Read-only ESPN ProjectionProvider contract stub
     sleeper_stub.py     # Read-only Sleeper ProjectionProvider contract stub
-  cli.py                # Offline CLI (demo, solve, simulate, backtest)
+  cli.py                # Offline CLI (demo, solve, simulate, backtest, dashboard)
 ```
 
 ### Key Modeling Decisions
