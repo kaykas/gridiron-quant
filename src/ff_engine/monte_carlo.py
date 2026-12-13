@@ -57,13 +57,14 @@ POS_FLOOR: Dict[str, float] = {
     "DEF": -6.0,
 }
 
+# 12-week empirical 68.3%-coverage positional CV defaults (Weeks 2-13, n = 1,378 starter-weeks).
 POS_CV: Dict[str, float] = {
-    "QB": 0.45,
-    "RB": 0.54,
-    "WR": 0.68,
-    "TE": 0.82,
-    "K": 0.64,
-    "DEF": 0.82,
+    "QB": 0.57,
+    "RB": 0.58,
+    "WR": 0.66,
+    "TE": 0.70,
+    "K": 0.56,
+    "DEF": 0.92,
 }
 
 POS_SD_FLOOR: Dict[str, float] = {

@@ -20,12 +20,18 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .adapters.espn_live import fetch_espn_league
 from .adapters.sleeper_live import fetch_sleeper_league
 from .adapters.synthetic import generate_synthetic_season, generate_synthetic_week
 from .dashboard import (
     build_demo_dashboard_data,
+    build_espn_dashboard_data,
     build_sleeper_dashboard_data,
     render_dashboard_html,
+)
+from .snapshot_audit import (
+    audit_fair_snapshots,
+    fit_coverage_volatilities,
 )
 from .calibration import (
     PRESET_EMPIRICAL_BLEND_75_25,
@@ -626,7 +632,20 @@ def cmd_backtest(args: argparse.Namespace) -> int:
 def cmd_dashboard(args: argparse.Namespace) -> int:
     """Generate a self-contained HTML league performance dashboard."""
     t0 = time.perf_counter()
-    if args.sleeper_league:
+    if args.espn_league:
+        analysis = fetch_espn_league(
+            args.espn_league,
+            season=args.espn_season,
+            week=args.week,
+            timeout_s=args.timeout,
+        )
+        data = build_espn_dashboard_data(
+            analysis,
+            seed=args.seed,
+            sims=args.sims,
+            distribution=args.distribution,
+        )
+    elif args.sleeper_league:
         analysis = fetch_sleeper_league(
             args.sleeper_league,
             week=args.week,
@@ -672,6 +691,49 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
             f"Generated Gridiron Quant HTML dashboard: {out_path} "
             f"({data.league_name}, {data.n_teams} teams, {data.n_sims:,} sims, {elapsed:.2f}s)"
         )
+    return 0
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    """Audit pre-kickoff projection snapshots and/or calibrate coverage volatilities."""
+    raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+    out: Dict[str, Any] = {"command": "audit"}
+    if isinstance(raw, dict) and "weekly_bundles" in raw:
+        out["snapshot_audit"] = audit_fair_snapshots(
+            raw["weekly_bundles"],
+            baseline_source=args.baseline,
+            candidate_source=args.candidate,
+        )
+    if isinstance(raw, dict) and "observations" in raw:
+        out["volatility_fit"] = fit_coverage_volatilities(raw["observations"])
+    elif isinstance(raw, list):
+        out["snapshot_audit"] = audit_fair_snapshots(
+            raw,
+            baseline_source=args.baseline,
+            candidate_source=args.candidate,
+        )
+
+    if args.format == "json":
+        print(json.dumps(out, indent=2))
+        return 0
+
+    sa = out.get("snapshot_audit")
+    if sa:
+        print(
+            f"Fair Pre-Kickoff Audit ({sa['baseline_source']} vs {sa['candidate_source']}): "
+            f"{sa['fair_week_count']} fair weeks, n={sa['total_matched_player_weeks']}"
+        )
+        print(
+            f"  Baseline MAE: {sa['aggregate_baseline_mae']} | "
+            f"Candidate MAE: {sa['aggregate_candidate_mae']} | "
+            f"Wins: {sa['candidate_week_wins']}/{sa['fair_week_count']} | "
+            f"Adoption met: {sa['adoption_rule_met']}"
+        )
+    vf = out.get("volatility_fit")
+    if vf:
+        print("Coverage Volatility Fit (target 68.3%):")
+        for pos, row in vf.items():
+            print(f"  {pos:3s} n={row['n']:4d} fitted_cv={row['fitted_cv']:.2f} coverage={row['achieved_coverage']*100:.1f}%")
     return 0
 
 
@@ -725,15 +787,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_dash.add_argument("--out", default="gridiron-dashboard.html", help="Output HTML file path.")
     p_dash.add_argument("--sleeper-league", default=None, help="Optional public Sleeper league ID (no API key needed).")
-    p_dash.add_argument("--week", type=int, default=None, help="Optional NFL week override for Sleeper leagues.")
+    p_dash.add_argument("--espn-league", default=None, help="Optional public ESPN league ID (no API key needed).")
+    p_dash.add_argument("--espn-season", type=int, default=2026, help="NFL season year when using --espn-league.")
+    p_dash.add_argument("--week", type=int, default=None, help="Optional NFL week override for Sleeper or ESPN leagues.")
     p_dash.add_argument("--weeks", type=int, default=8, help="Synthetic season weeks for offline demo calibration.")
     p_dash.add_argument("--seed", type=int, default=42)
     p_dash.add_argument("--sims", type=int, default=5000)
     p_dash.add_argument("--profile", default="sleeper_only", choices=["sleeper_only", "empirical_blend_75_25", "mfl_qb_shifted", "raw_mfl"])
     p_dash.add_argument("--distribution", default="shifted_lognormal", choices=["shifted_lognormal", "shifted_gamma"])
-    p_dash.add_argument("--timeout", type=int, default=20, help="HTTP timeout seconds when fetching Sleeper.")
+    p_dash.add_argument("--timeout", type=int, default=20, help="HTTP timeout seconds when fetching Sleeper or ESPN.")
     p_dash.add_argument("--format", default="text", choices=["text", "json"])
     p_dash.set_defaults(func=cmd_dashboard)
+
+    p_aud = sub.add_parser(
+        "audit",
+        help="Audit SHA-256 pre-kickoff projection snapshots and fit 1-sigma coverage volatilities.",
+    )
+    p_aud.add_argument("--input", required=True, help="JSON bundle containing weekly_bundles and/or observations.")
+    p_aud.add_argument("--baseline", default="baseline", help="Baseline source key.")
+    p_aud.add_argument("--candidate", default="candidate", help="Candidate source key.")
+    p_aud.add_argument("--format", default="text", choices=["text", "json"])
+    p_aud.set_defaults(func=cmd_audit)
 
     return ap
 

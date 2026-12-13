@@ -57,11 +57,29 @@ from .scoring_rules import (
 from .dashboard import (
     DashboardData,
     build_demo_dashboard_data,
+    build_espn_dashboard_data,
     build_sleeper_dashboard_data,
     render_dashboard_html,
 )
+from .season_strategy import (
+    RosterAsset,
+    classify_playoff_stream_hold,
+    detect_superflex_qb_deficit,
+    evaluate_multiweek_lookahead,
+    evaluate_trade_proposal,
+)
+from .snapshot_audit import (
+    audit_fair_snapshots,
+    fit_coverage_volatilities,
+    verify_snapshot_integrity,
+    write_projection_snapshot,
+)
 from .vegas_adapter import VegasGameLine, VegasOddsAdapter, normalize_team_code
-from .waiver_contingency import LeagueWaiverRules, build_waiver_contingency_chain
+from .waiver_contingency import (
+    LeagueWaiverRules,
+    build_faab_waiver_plan,
+    build_waiver_contingency_chain,
+)
 
 __all__ = [
     "__version__",

@@ -103,27 +103,46 @@ src/ff_engine/
 4. **Honest Missingness Contract (`decision_scoring.py`)**
    - Missing component data is never zero-filled. Unscorable players are excluded with explicit reasons; partial forecasts enumerate missing fields without double-reporting null values as structurally absent; kicker floors separate known FG/XP volume from user-selected distance scenarios.
 
-## Empirical Benchmark Summary (Anonymized 11-Week Live Study)
+## Empirical Benchmark Summary (Anonymized 12-Week Live Study)
 
-The model design reflects an anonymized 11-week evaluation (Weeks 2 through 12, 1,988 rostered player-weeks) comparing raw platform projections against component-rescored external forecasts and market overlays:
+The model design reflects an anonymized 12-week evaluation (Weeks 2 through 13, 2,164 rostered starter-weeks) comparing raw platform projections against component-rescored external forecasts and market overlays:
 
-| Forecast Variant (Weeks 5-12 Pre-Kickoff Matched Offense, n = 1,095) | Aggregate MAE | Weeks Beating Raw Platform |
+| Forecast Variant (Weeks 5-13 Pre-Kickoff Matched Offense, n = 1,230) | Aggregate MAE | Weeks Beating Raw Platform |
 |---|---:|---:|
-| Raw platform feed | 6.116 | baseline |
-| Platform feed + QB bias shift | 5.833 | 8 / 8 |
-| 50/50 multi-source blend | 5.821 | 8 / 8 |
-| Re-scored component feed (100%) | **5.714** | **8 / 8** (beats 50/50 in 7 / 8) |
+| Raw platform feed | 6.122 | baseline |
+| Platform feed + QB bias shift | 5.845 | 9 / 9 |
+| 50/50 multi-source blend | 5.812 | 9 / 9 |
+| Re-scored component feed (100%) | **5.695** | **9 / 9** (beats 50/50 in 8 / 9) |
 
-Additional empirical findings encoded into the defaults (11-week pooled bias plus an early 4-week Weeks 1-4 feature-screening study):
-- **Provider x ruleset bias dominates clever overlays (11-week pooled):** Raw QB projections ran `-5.25` pts/week high in 11/11 weeks due to an omitted interception penalty; raw K projections ran `+1.81` pts/week low in 10/11 weeks due to an omitted distance bonus.
+### 12-Week Positional Volatility Calibration (Weeks 2-13, n = 1,378 starter-weeks)
+
+Monte Carlo `POS_CV` defaults are calibrated by empirical 68.3% coverage (`|actual - adjusted_proj| / adjusted_proj`) across 12 completed weeks rather than early small-sample estimates:
+
+| Position | Starter-Weeks | Early 4-Week CV | Empirical Coverage on Old CV | Calibrated 12-Week CV |
+|---|---:|---:|---:|---:|
+| QB | 275 | 0.45 | 57.5% (under-dispersed) | **0.57** |
+| RB | 321 | 0.54 | 64.8% | **0.58** |
+| WR | 320 | 0.68 | 70.6% | **0.66** |
+| TE | 164 | 0.82 | 79.9% (over-dispersed) | **0.70** |
+| K | 156 | 0.64 | 73.1% | **0.56** |
+| DEF | 142 | 0.82 | 60.6% (under-dispersed) | **0.92** |
+
+Additional empirical findings encoded into the defaults (12-week pooled bias plus an early 4-week Weeks 1-4 feature-screening study):
+- **Provider x ruleset bias dominates clever overlays (12-week pooled):** Raw QB projections ran `-5.23` pts/week high across all 12 logged weeks (`12 / 12` weeks improved by a `-5.0` shift, cutting all-player MAE from `5.910` to `5.677`) due to an omitted interception penalty.
 - **Commercial projections already price in Vegas for offense (early 4-week study):** Applying offensive Vegas game-script multipliers degraded MAE (`5.880 -> 5.933`, SE `0.031`). Default weight is `0.0`.
-- **Low-SNR positions need shrinkage (early 4-week study):** Kicker raw projections correlated `+0.04` with realized points; a flat league mean beat raw projections (`4.66` vs `4.75` MAE).
+- **Low-SNR positions need shrinkage (12-week check):** Across 12 weeks, raw DEF MAE (`5.889`) still trailed a flat league mean (`5.630`), and K raw MAE (`4.361`) barely edged a flat mean (`4.411`), confirming heavy shrinkage for K/DEF.
 - **Defense opponent implied total showed signal (early 4-week study):** Opponent implied team total correlated `-0.33` with realized DEF points (`n = 64`), improving leave-one-out DEF MAE from `5.32` to `4.71` when combined with team totals.
 - **Lineup variance optimization was within noise at small N (early 4-week study):** Over 48 team-weeks, risk-seeking vs. risk-averse adjustments changed lineups in 15/48 cases and shifted average rank within sampling noise; max expected points remains the default objective.
 
+## New Season-Management Modules
+
+- **Live ESPN v3 Importer (`adapters/espn_live.py`) & FAAB Planner (`waiver_contingency.build_faab_waiver_plan`):** Run `ff-engine dashboard --espn-league <league_id> --out report.html` on public ESPN leagues (or pass a runtime `cookie_header` programmatically for private leagues), translate Dual-Flex and OP roster rules into `wildcardEligible`, and compute budget-paced FAAB contingency ladders.
+- **Multi-Week Season Strategy (`season_strategy.py`):** Adds 2-week rolling Monday Night and 4-week bye-horizon lookahead (`evaluate_multiweek_lookahead`), Superflex / multi-QB Wildcard deficit detection (`detect_superflex_qb_deficit`), playoff-window DEF/K hold vs. 1-week rental classification (`classify_playoff_stream_hold`), and a four-factor DP trade evaluator (`evaluate_trade_proposal`).
+- **Pre-Kickoff Snapshot & Audit CLI (`snapshot_audit.py`, `ff-engine audit`):** Writes SHA-256 provenanced pre-kickoff snapshots, rejects post-kickoff overwrite contamination (`captured_at >= first_kickoff`), checks multi-week adoption rules, and calibrates league-specific 68.3%-coverage volatility tables (`fit_coverage_volatilities`).
+
 ## Honest Limitations
 
-- **Experimental decision-support library, not a guaranteed edge:** Real-world football outcomes carry extreme weekly variance (`CV = 0.45` to `0.82`). Eleven weeks is enough to detect large structural scoring biases, not to prove subtle second-order feature weights.
+- **Experimental decision-support library, not a guaranteed edge:** Real-world football outcomes carry extreme weekly variance (`CV = 0.56` to `0.92`). Twelve weeks is enough to detect large structural scoring biases and calibrate first-order positional spread, not to prove subtle second-order feature weights.
 - **Synthetic benchmarks verify engineering, not NFL accuracy:** The offline `synthetic` adapter tests solver exactness, zero-leakage walk-forward plumbing, mean preservation, and correlation mechanics. It does not substitute for prospective out-of-sample NFL tracking.
 - **One-factor team copula approximation:** Modeling a single own-team offensive factor induces mild positive correlation between same-team WRs, whereas target competition in real games pushes WR-WR teammate correlation closer to zero.
 - **Plug-in DEF tier scenario:** Scoring nonlinear defense points-allowed and yards-allowed tiers at projected mean inputs is labeled as a scenario rather than an expected band value.

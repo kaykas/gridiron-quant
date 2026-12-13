@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .adapters.espn_live import EspnLeagueAnalysis, EspnTeamStanding
 from .adapters.sleeper_live import SleeperLeagueAnalysis, SleeperTeamStanding
 from .adapters.synthetic import generate_synthetic_season, generate_synthetic_week
 from .calibration import (
@@ -453,6 +454,101 @@ def build_sleeper_dashboard_data(
         n_sims=sims,
         distribution=distribution,
         profile_name="sleeper_public_league",
+        seed=seed,
+        teams=tuple(team_rows),
+        lineups=lineups,
+        calibration_rows=(),
+        simulator_rows=(),
+        focus_team_id=(team_rows[0].team_id if team_rows else ""),
+    )
+
+
+def build_espn_dashboard_data(
+    analysis: EspnLeagueAnalysis,
+    *,
+    seed: int = 42,
+    sims: int = 5000,
+    distribution: str = "shifted_lognormal",
+) -> DashboardData:
+    """Turn a parsed ESPN Fantasy v3 league into a DashboardData snapshot."""
+    sim_res = simulate_league_week(
+        analysis.sim_rosters,
+        SimulationConfig(
+            n_sims=sims,
+            seed=seed,
+            correlated=True,
+            distribution=distribution,
+            include_independent_baseline=True,
+            store_team_samples=False,
+        ),
+    )
+    # Adapt EspnTeamStanding fields into the shared standings map expected by _sim_result_to_team_rows
+    standings_map: Dict[str, SleeperTeamStanding] = {
+        s.team_id: SleeperTeamStanding(
+            roster_id=s.team_id,
+            team_name=s.team_name,
+            owner_name=s.owner_name,
+            wins=s.wins,
+            losses=s.losses,
+            ties=s.ties,
+            points_for=s.points_for,
+            points_against=s.points_against,
+            expected_wins=s.expected_wins,
+            luck_delta=s.luck_delta,
+            avg_points=s.avg_points,
+            latest_week_points=s.latest_week_points,
+            starter_count=s.starter_count,
+        )
+        for s in analysis.standings
+    }
+    team_rows = _sim_result_to_team_rows(
+        sim_res,
+        team_labels=analysis.team_labels,
+        sleeper_standings=standings_map,
+    )
+
+    lineups: Dict[str, DashboardTeamLineup] = {}
+    for fid, sim_players in analysis.sim_rosters.items():
+        starters = tuple(
+            DashboardLineupSlot(
+                slot=p.position,
+                player_name=f"Slot {idx} ({p.position} projection)",
+                position=p.position,
+                team=p.team or "FA",
+                projected_points=round(p.full_base_mean, 2),
+                score_status="complete",
+                monday_eligible=False,
+            )
+            for idx, p in enumerate(sim_players, 1)
+        )
+        st = standings_map.get(fid)
+        note = (
+            f"Season scoring pace: {st.avg_points:.2f} pts/wk | All-play expected wins: {st.expected_wins:.2f} ({st.luck_delta:+.2f} luck delta)."
+            if st is not None
+            else ""
+        )
+        tot = round(math.fsum(p.full_base_mean for p in sim_players), 2)
+        lineups[fid] = DashboardTeamLineup(
+            team_id=fid,
+            team_name=analysis.team_labels.get(fid, fid),
+            optimal_total=tot,
+            live_projected_total=tot,
+            solve_ms=0.0,
+            starters=starters,
+            bench=(),
+            monday_note=note,
+        )
+
+    return DashboardData(
+        league_name=analysis.league_name,
+        subtitle=f"Live ESPN Fantasy League ({analysis.scoring_label}) | Factor-Copula Finish Probabilities & All-Play Luck Ledger",
+        source_mode="espn",
+        season=analysis.season,
+        week=analysis.week,
+        n_teams=analysis.n_teams,
+        n_sims=sims,
+        distribution=distribution,
+        profile_name="espn_league",
         seed=seed,
         teams=tuple(team_rows),
         lineups=lineups,

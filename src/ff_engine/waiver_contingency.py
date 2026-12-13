@@ -73,3 +73,75 @@ def build_waiver_contingency_chain(
         if len(chain) >= depth:
             break
     return chain
+
+
+def build_faab_waiver_plan(
+    targets: Sequence[Dict[str, Any]],
+    *,
+    remaining_budget: float,
+    weeks_remaining: int = 7,
+    default_drop_id: Optional[str] = None,
+    max_depth: int = 5,
+) -> List[Dict[str, Any]]:
+    """Build a FAAB-calibrated waiver contingency ladder.
+
+    Tiers:
+      - ``multi_week_starter`` (delta >= 5.0 pts over displaced starter): 25-35% of remaining FAAB
+      - ``flex_upgrade`` (delta >= 2.5 pts): 8-15% of remaining FAAB
+      - ``streaming_specialist`` (1-week DEF/K matchup stream): $0-$1 tiebreaker
+
+    Every rung pairs the same fungible drop by default so at most one claim executes
+    for that drop slot while preserving remaining budget.
+    """
+    if max_depth < 1:
+        raise ValueError(f"max_depth must be >= 1, got {max_depth!r}")
+    weekly_pace = max(0.0, float(remaining_budget)) / max(1, int(weeks_remaining))
+    seen_ids: set[str] = set()
+    ladder: List[Dict[str, Any]] = []
+
+    for target in targets:
+        pid = str(target["id"])
+        if pid in seen_ids:
+            continue
+        seen_ids.add(pid)
+        rank = len(ladder) + 1
+        delta = float(target.get("delta_vs_starter", 0.0))
+        tier = str(
+            target.get("tier")
+            or (
+                "multi_week_starter"
+                if delta >= 5.0
+                else "flex_upgrade"
+                if delta >= 2.5
+                else "streaming_specialist"
+            )
+        )
+        if remaining_budget <= 0:
+            bid = 0
+        elif tier == "multi_week_starter":
+            raw_bid = min(remaining_budget * 0.35, max(weekly_pace * 2.2, delta * 2.5))
+            bid = max(1, int(round(raw_bid)))
+        elif tier == "flex_upgrade":
+            raw_bid = min(remaining_budget * 0.15, max(weekly_pace * 0.9, delta * 1.5))
+            bid = max(1, int(round(raw_bid)))
+        else:
+            bid = 1 if remaining_budget >= 5 and delta >= 1.5 else 0
+
+        bid = int(min(bid, int(remaining_budget)))
+        pct = round((bid / remaining_budget) * 100.0, 1) if remaining_budget > 0 else 0.0
+        drop_id = str(target.get("drop_player_id") or default_drop_id or "")
+        ladder.append({
+            "priority": rank,
+            "add_player_id": pid,
+            "add_player_name": str(target.get("name", "Unknown")),
+            "add_position": str(target.get("position", "")),
+            "add_team": str(target.get("team", "")),
+            "drop_player_id": drop_id,
+            "tier": tier,
+            "delta_vs_starter": round(delta, 2),
+            "faab_bid": bid,
+            "faab_pct_of_remaining": pct,
+        })
+        if len(ladder) >= max_depth:
+            break
+    return ladder
